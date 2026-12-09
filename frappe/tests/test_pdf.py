@@ -537,6 +537,15 @@ class TestPdf(IntegrationTestCase):
 	def test_pdf_contains_js_does_not_raise_on_encrypted_pdf(self):
 		self.assertFalse(pdfgen.pdf_contains_js(encrypted_pdf_with_js()))
 
+	def test_pdf_contains_js_rejects_truncated_pdf(self):
+		content = blank_pdf()
+		truncated = content[: len(content) // 2]
+
+		with self.assertRaises(frappe.ValidationError) as context:
+			pdfgen.pdf_contains_js(truncated)
+
+		self.assertEqual(context.exception.http_status_code, 417)
+
 	def test_print_format_margin_without_a_length_is_ignored(self):
 		from types import SimpleNamespace
 

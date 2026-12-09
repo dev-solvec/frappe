@@ -492,13 +492,22 @@ def pdf_contains_js(file_content: bytes):
 
 	Returns:
 		bool: True if the PDF contains JavaScript, False otherwise and also if the file is encrypted.
+
+	Raises:
+		frappe.ValidationError: If the PDF stream is truncated or corrupted and cannot be parsed.
 	"""
 	from io import BytesIO
 
 	from pypdf import PdfReader, errors
 	from pypdf.generic import IndirectObject
 
-	reader = PdfReader(BytesIO(file_content))
+	try:
+		reader = PdfReader(BytesIO(file_content))
+	except errors.PdfStreamError:
+		# A truncated or corrupted stream cannot be inspected, so it can never be
+		# declared free of JavaScript. Refuse it with a validation error instead of
+		# letting pypdf's exception escape as an uncaught HTTP 500 (upload_file).
+		frappe.throw(_("This PDF is corrupted or incomplete and cannot be uploaded."))
 
 	def has_javascript(obj, seen=None):
 		if seen is None:
