@@ -2,7 +2,7 @@
 # License: MIT. See LICENSE
 import io
 
-from pypdf import PdfReader
+from pypdf import PdfReader, errors
 
 import frappe
 import frappe.utils.pdf as pdfgen
@@ -18,6 +18,18 @@ def blank_pdf() -> bytes:
 	stream = io.BytesIO()
 	writer.write(stream)
 	return stream.getvalue()
+
+
+def corrupted_xref_pdf() -> bytes:
+	"""A PDF whose cross-reference subsection header is corrupted.
+
+	pypdf then raises ``PdfReadError`` ("Invalid Elementary Object starting with
+	b'a'") from ``_read_standard_xref_table``: the sibling signature of the
+	truncated stream (``PdfStreamError``) seen on production uploads.
+	"""
+	content = blank_pdf()
+	offset = content.find(b"\nxref\n") + len(b"\nxref\n")
+	return content[:offset] + b"a" + content[offset + 1 :]
 
 
 def record_print(**kwargs):
@@ -536,6 +548,42 @@ class TestPdf(IntegrationTestCase):
 
 	def test_pdf_contains_js_does_not_raise_on_encrypted_pdf(self):
 		self.assertFalse(pdfgen.pdf_contains_js(encrypted_pdf_with_js()))
+
+	def test_pdf_contains_js_rejects_truncated_pdf(self):
+		content = blank_pdf()
+		truncated = content[: len(content) // 2]
+
+		with self.assertRaises(frappe.ValidationError) as context:
+			pdfgen.pdf_contains_js(truncated)
+
+		self.assertEqual(context.exception.http_status_code, 417)
+
+	def test_pdf_contains_js_rejects_corrupted_pdf(self):
+		content = corrupted_xref_pdf()
+
+		# Guard the regression: the corrupted xref table is a PdfReadError, not its
+		# PdfStreamError subclass, so an except on PdfStreamError alone lets it
+		# escape as an uncaught HTTP 500.
+		with self.assertRaises(errors.PdfReadError) as pypdf_error:
+			PdfReader(io.BytesIO(content))
+		self.assertNotIsInstance(pypdf_error.exception, errors.PdfStreamError)
+
+		with self.assertRaises(frappe.ValidationError) as context:
+			pdfgen.pdf_contains_js(content)
+		self.assertEqual(context.exception.http_status_code, 417)
+
+		# The whole upload is refused: no File row may be created for it.
+		doc = frappe.get_doc(
+			{
+				"doctype": "File",
+				"file_name": "test-corrupted-xref.pdf",
+				"is_private": 1,
+				"content": content,
+			}
+		)
+		with self.assertRaises(frappe.ValidationError):
+			doc.insert()
+		self.assertFalse(frappe.db.exists("File", {"file_name": "test-corrupted-xref.pdf"}))
 
 	def test_print_format_margin_without_a_length_is_ignored(self):
 		from types import SimpleNamespace
