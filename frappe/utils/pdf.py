@@ -494,7 +494,7 @@ def pdf_contains_js(file_content: bytes):
 		bool: True if the PDF contains JavaScript, False otherwise and also if the file is encrypted.
 
 	Raises:
-		frappe.ValidationError: If the PDF stream is truncated or corrupted and cannot be parsed.
+		frappe.ValidationError: If the PDF is truncated or corrupted and cannot be parsed.
 	"""
 	from io import BytesIO
 
@@ -503,10 +503,17 @@ def pdf_contains_js(file_content: bytes):
 
 	try:
 		reader = PdfReader(BytesIO(file_content))
-	except errors.PdfStreamError:
-		# A truncated or corrupted stream cannot be inspected, so it can never be
-		# declared free of JavaScript. Refuse it with a validation error instead of
-		# letting pypdf's exception escape as an uncaught HTTP 500 (upload_file).
+	except errors.FileNotDecryptedError:
+		# resolving any indirect object requires decryption; an encrypted file we
+		# can't decrypt is treated as not containing JS, as it always was
+		return False
+	except errors.PyPdfError:
+		# A truncated stream (PdfStreamError) as well as a corrupted cross-reference
+		# table, an empty file or an unparsable object graph (PdfReadError,
+		# EmptyFileError, ParseError...) all mean the file cannot be inspected, so it
+		# can never be declared free of JavaScript. Refuse it with a validation error
+		# instead of letting pypdf's exception escape as an uncaught HTTP 500
+		# (upload_file).
 		frappe.throw(_("This PDF is corrupted or incomplete and cannot be uploaded."))
 
 	def has_javascript(obj, seen=None):
@@ -532,9 +539,8 @@ def pdf_contains_js(file_content: bytes):
 					return True
 		return False
 
-	root = reader.trailer.get("/Root", {})
-
 	try:
+		root = reader.trailer.get("/Root", {})
 		if has_javascript(root):
 			return True
 
@@ -546,6 +552,11 @@ def pdf_contains_js(file_content: bytes):
 		# decryption; an encrypted file we can't decrypt is treated as not
 		# containing JS, same as an unreadable/undecryptable file always was
 		pass
+	except errors.PyPdfError:
+		# Same reasoning as above: the trailer, the page tree or any indirect object
+		# can be unreadable even though the file could be opened. A document whose
+		# object graph cannot be walked can never be declared free of JavaScript.
+		frappe.throw(_("This PDF is corrupted or incomplete and cannot be uploaded."))
 
 	return False
 
